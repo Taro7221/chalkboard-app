@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Chalkboard" parent="Theme.Material3.DayNight">
+        <item name="colorPrimary">#3E6B52</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#C88B3A</item>
+    </style>
+</resources>

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">小黑板</string>
+    <string name="widget_name">小黑板</string>
+    <string name="widget_desc">顯示朋友最新傳來的黑板</string>
+</resources>

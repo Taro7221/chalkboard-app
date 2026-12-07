@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    // 發送者是不是收件人 owner 的好友
+    function isFriendOf(owner) {
+      return exists(/databases/$(database)/documents/users/$(owner)/friends/$(request.auth.uid));
+    }
+
+    // 好友代碼 -> uid。只能用代碼「查一筆」，不能列出全部。
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+    }
+
+    // 個人資料（暱稱、代碼）
+    match /users/{uid} {
+      allow get: if signedIn();
+      allow create, update: if request.auth.uid == uid;
+
+      // 好友名單：自己可以讀；加好友 / 刪好友時，雙方都可以寫對方名單裡「自己那一筆」
+      match /friends/{fid} {
+        allow read: if request.auth.uid == uid;
+        allow write: if request.auth.uid == uid || request.auth.uid == fid;
+      }
+    }
+
+    // 推播代號：只有自己能讀寫（雲端函式用管理權限讀）
+    match /tokens/{uid} {
+      allow read, write: if request.auth.uid == uid;
+    }
+
+    // 收到的黑板：只有收件人能看、能刪；只有好友能寄，而且圖片要小於 900KB
+    match /inbox/{uid}/items/{id} {
+      allow read, delete: if request.auth.uid == uid;
+      allow create: if signedIn()
+        && request.resource.data.from == request.auth.uid
+        && isFriendOf(uid)
+        && request.resource.data.image is bytes
+        && request.resource.data.image.size() < 900 * 1024;
+    }
+
+    // 最新一張的小索引
+    match /inboxMeta/{uid} {
+      allow read: if request.auth.uid == uid;
+      allow write: if signedIn()
+        && request.resource.data.from == request.auth.uid
+        && isFriendOf(uid);
+    }
+  }
+}
