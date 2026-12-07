@@ -3,10 +3,13 @@ package com.taro.chalkboard
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -69,34 +72,165 @@ class DrawActivity : AppCompatActivity() {
         return true
     }
 
+    // ---------- 調色盤：內建顏色 + 自訂顏色 + 「＋」 ----------
+
+    private val prefs by lazy { getSharedPreferences("draw", MODE_PRIVATE) }
+
+    /** 自訂顏色存在手機裡，最新的排前面。 */
+    private var customColors: MutableList<Int>
+        get() = prefs.getString(KEY_CUSTOM, "").orEmpty()
+            .split(',').mapNotNull { it.toIntOrNull() }.toMutableList()
+        set(value) = prefs.edit().putString(KEY_CUSTOM, value.joinToString(",")).apply()
+
     private fun setupPalette() {
+        rebuildPalette()
+        selectColor(colors[0])
+    }
+
+    private fun rebuildPalette() {
         val palette = findViewById<LinearLayout>(R.id.palette)
+        palette.removeAllViews()
+        swatches.clear()
         val density = resources.displayMetrics.density
         val size = (36 * density).toInt()
         val margin = (6 * density).toInt()
-        colors.forEachIndexed { index, color ->
+        fun params() = LinearLayout.LayoutParams(size, size).apply { setMargins(margin, 0, margin, 0) }
+
+        val custom = customColors
+        (colors + custom).forEach { color ->
             val v = View(this)
-            v.layoutParams = LinearLayout.LayoutParams(size, size).apply { setMargins(margin, 0, margin, 0) }
-            v.setOnClickListener { selectColor(index) }
+            v.layoutParams = params()
+            v.tag = color
+            v.setOnClickListener { selectColor(color) }
+            if (color in custom && color !in colors) {
+                v.setOnLongClickListener { confirmDeleteColor(color); true }
+            }
             swatches.add(v)
             palette.addView(v)
         }
-        selectColor(0)
+
+        val add = TextView(this).apply {
+            layoutParams = params()
+            text = "＋"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.DKGRAY)
+            contentDescription = "自訂顏色"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setStroke((1.5f * density).toInt(), Color.GRAY, 4 * density, 3 * density)
+            }
+            setOnClickListener { showColorPicker() }
+        }
+        palette.addView(add)
+        refreshSwatches()
     }
 
-    private fun selectColor(index: Int) {
-        board.penColor = colors[index]
+    private fun selectColor(color: Int) {
+        board.penColor = color
+        refreshSwatches()
+    }
+
+    private fun refreshSwatches() {
         val density = resources.displayMetrics.density
-        swatches.forEachIndexed { i, v ->
-            // 先取出顏色：在 GradientDrawable.apply 裡面，`colors` 會指到 GradientDrawable 自己的 colors 屬性。
-            val swatchColor = colors[i]
+        swatches.forEach { v ->
+            val swatchColor = v.tag as Int
             v.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(swatchColor)
-                if (i == index) setStroke((4 * density).toInt(), Color.rgb(0xC8, 0x8B, 0x3A))
+                if (swatchColor == board.penColor) setStroke((4 * density).toInt(), Color.rgb(0xC8, 0x8B, 0x3A))
                 else setStroke((1 * density).toInt(), Color.GRAY)
             }
         }
+    }
+
+    private fun confirmDeleteColor(color: Int) {
+        MaterialAlertDialogBuilder(this)
+            .setMessage("要刪掉這個自訂顏色嗎？")
+            .setPositiveButton("刪除") { _, _ ->
+                customColors = customColors.apply { remove(color) }
+                if (board.penColor == color) board.penColor = colors[0]
+                rebuildPalette()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 用色相、飽和度、亮度三條滑桿調出顏色，預覽是畫在黑板底色上的粉筆圓點。 */
+    private fun showColorPicker() {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val hsv = FloatArray(3).also { Color.colorToHSV(board.penColor, it) }
+        val previewDot = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+        }
+        val preview = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(ChalkboardView.BOARD_COLOR)
+            }
+            addView(previewDot)
+        }
+        fun currentColor() = Color.HSVToColor(hsv)
+        fun updatePreview() {
+            previewDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(currentColor())
+            }
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), 0)
+            addView(preview)
+        }
+        fun addSlider(label: String, max: Int, initial: Int, onChange: (Int) -> Unit) {
+            content.addView(TextView(this).apply {
+                text = label
+                setPadding(0, dp(12), 0, 0)
+            })
+            content.addView(SeekBar(this).apply {
+                this.max = max
+                progress = initial
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar, value: Int, fromUser: Boolean) {
+                        onChange(value)
+                        updatePreview()
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar) {}
+                    override fun onStopTrackingTouch(s: SeekBar) {}
+                })
+            })
+        }
+        addSlider("色相", 360, hsv[0].toInt()) { hsv[0] = it.toFloat() }
+        addSlider("飽和度", 100, (hsv[1] * 100).toInt()) { hsv[1] = it / 100f }
+        addSlider("亮度", 100, (hsv[2] * 100).toInt()) { hsv[2] = it / 100f }
+        updatePreview()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("自訂顏色")
+            .setView(content)
+            .setPositiveButton("使用這個顏色") { _, _ ->
+                val color = currentColor()
+                if (color !in colors) {
+                    customColors = customColors.apply {
+                        remove(color)
+                        add(0, color)
+                        while (size > MAX_CUSTOM) removeAt(lastIndex)
+                    }
+                }
+                board.penColor = color
+                rebuildPalette()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private companion object {
+        const val KEY_CUSTOM = "custom_colors"
+        const val MAX_CUSTOM = 8
     }
 
     private fun chooseFriends() {

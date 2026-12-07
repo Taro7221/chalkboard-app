@@ -2,16 +2,20 @@ package com.taro.chalkboard
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Shader
 import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
+import kotlin.random.Random
 
 /** 正方形的黑板畫布：可以換顏色、換粗細、復原、清除。 */
 class ChalkboardView @JvmOverloads constructor(
@@ -33,6 +37,25 @@ class ChalkboardView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
+    }
+
+    /**
+     * 粉筆顆粒：每種顏色一個「有洞的」紋理，筆畫用它來上色。
+     * 紋理固定在黑板座標上（像黑板表面的凹凸），所以重畫時顆粒不會跳動。
+     */
+    private val grainShaders = HashMap<Int, BitmapShader>()
+    private val grainMatrix = Matrix().apply {
+        val s = resources.displayMetrics.density * GRAIN_SCALE
+        setScale(s, s)
+    }
+
+    private fun grainShader(color: Int): BitmapShader = grainShaders.getOrPut(color) {
+        val rgb = color and 0x00FFFFFF
+        val pixels = IntArray(GRAIN_SIZE * GRAIN_SIZE) { i -> (GRAIN_ALPHA[i] shl 24) or rgb }
+        val bmp = Bitmap.createBitmap(pixels, GRAIN_SIZE, GRAIN_SIZE, Bitmap.Config.ARGB_8888)
+        BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
+            setLocalMatrix(grainMatrix)
+        }
     }
 
     val isEmpty: Boolean get() = strokes.isEmpty()
@@ -67,11 +90,19 @@ class ChalkboardView @JvmOverloads constructor(
         current?.let { drawStroke(canvas, it) }
     }
 
+    /**
+     * 粉筆筆畫分兩層：外層較寬、較淡，做出粉筆邊緣稀疏的粉末感；
+     * 內層較窄、較濃，讓筆畫中間扎實。兩層都帶顆粒紋理，會留下沒沾到粉的小洞。
+     */
     private fun drawStroke(canvas: Canvas, s: Stroke) {
-        paint.color = s.color
-        paint.alpha = 235 // 稍微透一點，比較像粉筆
+        paint.shader = grainShader(s.color)
+        paint.color = Color.argb(150, 255, 255, 255) // 有 shader 時只用到這裡的透明度
         paint.strokeWidth = s.width
         canvas.drawPath(s.path, paint)
+        paint.color = Color.argb(235, 255, 255, 255)
+        paint.strokeWidth = s.width * 0.6f
+        canvas.drawPath(s.path, paint)
+        paint.shader = null
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -137,5 +168,21 @@ class ChalkboardView @JvmOverloads constructor(
 
     companion object {
         val BOARD_COLOR: Int = Color.rgb(0x2F, 0x4F, 0x3E)
+
+        private const val GRAIN_SIZE = 128
+        /** 一個顆粒大約幾 dp。 */
+        private const val GRAIN_SCALE = 0.7f
+
+        /** 顆粒的透明度圖（固定亂數種子，每次開 App 都一樣）。 */
+        private val GRAIN_ALPHA: IntArray = Random(7).let { rnd ->
+            IntArray(GRAIN_SIZE * GRAIN_SIZE) {
+                val v = rnd.nextFloat()
+                when {
+                    v < 0.16f -> 0                          // 沒沾到粉的小洞
+                    v < 0.34f -> 50 + rnd.nextInt(80)       // 薄薄一層粉
+                    else -> 185 + rnd.nextInt(71)           // 實心的粉
+                }
+            }
+        }
     }
 }
